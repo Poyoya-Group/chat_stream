@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <script src="https://www.gstatic.com/firebasejs/9.6.1/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.6.1/firebase-database-compat.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+    <style>
+        body { margin: 0; padding: 10px; background: transparent; font-family: sans-serif; overflow: hidden; }
+        #chat { display: flex; flex-direction: column; gap: 10px; }
+        .message {
+            background-color: #4b44ae; color: white; padding: 10px; border-radius: 12px;
+            display: flex; align-items: flex-start; gap: 12px; font-size: 15px;
+            animation: slideIn 0.3s ease-out;
+        }
+        .avatar { width: 45px; height: 45px; border-radius: 50%; flex-shrink: 0; }
+        .content-area { display: flex; flex-direction: column; }
+        /* Style nettoyé : la couleur est injectée dynamiquement par le JS */
+        .author { font-weight: bold; font-size: 20px; opacity: 0.9; margin-bottom: 4px; }
+        .media { max-width: 200px; border-radius: 8px; margin-top: 8px; display: block; }
+        .emoji { height: 40px; vertical-align: middle; }
+        @keyframes slideIn { from { transform: translateX(-100%); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
+    </style>
+</head>
+<body>
+
+<div id="poll-container" style="display:none; background: rgba(0,0,0,0.7); padding: 15px; margin-bottom: 10px; border-radius: 10px; color: white;">
+    <h3 id="poll-question" style="text-align: center; font-size: 24px;"></h3>
+    <div id="poll-options"></div>
+</div>
+
+<script>
+    firebase.database().ref('live_poll').on('value', (snapshot) => {
+        const poll = snapshot.val();
+        const container = document.getElementById('poll-container');
+        if (!poll) {
+            container.style.display = 'none';
+        } else {
+            container.style.display = 'block';
+            document.getElementById('poll-question').innerText = poll.question;
+            let html = "";
+            for (let key in poll.options) {
+                html += `<div style="margin:5px 0;">${poll.options[key].text} : <b>${poll.options[key].votes} votes</b></div>`;
+            }
+            document.getElementById('poll-options').innerHTML = html;
+        }
+    });
+</script>
+
+<div id="chat"></div>
+
+<script>
+    const firebaseConfig = { databaseURL: "https://poyochat-default-rtdb.europe-west1.firebasedatabase.app/" };
+    firebase.initializeApp(firebaseConfig);
+    const chatRef = firebase.database().ref('chat');
+
+    function parseContent(text, msg) {
+        let content = text || "";
+        content = content.replace(/<(a?):([a-zA-Z0-9_]+):([0-9]+)>/g, (match, animated, name, id) => {
+            const ext = animated === 'a' ? "gif" : "png";
+            return `<img src="https://cdn.discordapp.com/emojis/${id}.${ext}" class="emoji">`;
+        });
+        let html = marked.parse(content);
+        html = html.replace(/(https:\/\/tenor\.com\/view\/[\w-]+)/g, '<img src="$1.gif" class="media">');
+        if (msg.image_url) html += `<br><img src="${msg.image_url}" class="media">`;
+        if (msg.sticker_url) html += `<br><img src="${msg.sticker_url}" class="media">`;
+        return html;
+    }
+
+    chatRef.on('child_added', (snapshot) => {
+        const msg = snapshot.val();
+        const div = document.createElement('div');
+        div.id = "msg-" + snapshot.key;
+        div.className = 'message';
+
+        // Gestion de la couleur dynamique
+        const authorColor = (msg.color && msg.color !== "#000000") ? msg.color : "#FFFFFF";
+
+        div.innerHTML = `
+            <img src="${msg.avatar}" class="avatar">
+            <div class="content-area">
+                <div class="author" style="color: ${authorColor};">${msg.author}</div>
+                <div class="text">${parseContent(msg.content, msg)}</div>
+            </div>
+        `;
+        document.getElementById('chat').appendChild(div);
+        window.scrollTo(0, document.body.scrollHeight);
+    });
+
+    // --- NOUVEAU : Écouteur pour supprimer le message du DOM si supprimé de Firebase ---
+    chatRef.on('child_removed', (snapshot) => {
+        const messageElement = document.getElementById("msg-" + snapshot.key);
+        if (messageElement) {
+            messageElement.remove();
+        }
+    });
+</script>
+</body>
+</html>
