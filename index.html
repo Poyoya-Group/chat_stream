@@ -6,52 +6,235 @@
     <script src="https://www.gstatic.com/firebasejs/9.6.1/firebase-database-compat.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
     <style>
-        body { margin: 0; padding: 10px; background: transparent; font-family: sans-serif; overflow: hidden; }
-        #chat { display: flex; flex-direction: column; gap: 10px; }
+        body { 
+            margin: 0; padding: 10px; background: transparent; font-family: sans-serif; 
+            overflow: hidden; display: flex; flex-direction: column; height: 100vh; box-sizing: border-box; 
+        }
+        
+        /* Widget du sondage */
+        #poll-container {
+            background: rgba(28, 24, 74, 0.95);
+            border: 2px solid #6c5ce7;
+            padding: 12px 15px;
+            margin-bottom: 10px;
+            border-radius: 12px;
+            color: white;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.5);
+            animation: fadeIn 0.4s ease-out;
+            flex-shrink: 0;
+            max-width: 450px;
+            position: relative;
+            overflow: hidden;
+        }
+        #poll-title { font-size: 18px; font-weight: bold; margin-bottom: 4px; }
+        #poll-desc { font-size: 13px; opacity: 0.8; margin-bottom: 8px; }
+        .poll-option { margin: 6px 0; font-size: 14px; }
+        
+        /* Barres de progression des votes fluides */
+        .poll-bar-bg { 
+            background: rgba(255,255,255,0.1); 
+            border-radius: 6px; 
+            overflow: hidden; 
+            height: 24px; 
+            margin-top: 3px; 
+            position: relative; 
+        }
+        .poll-bar-fill { 
+            background: linear-gradient(90deg, #a55eea, #6c5ce7); 
+            height: 100%; 
+            width: 0%; 
+            transition: width 0.4s ease-in-out; 
+            border-radius: 6px;
+        }
+        .poll-bar-text { 
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%; 
+            display: flex; justify-content: space-between; align-items: center; 
+            padding: 0 10px; box-sizing: border-box; font-size: 13px; font-weight: bold; z-index: 2; 
+            text-shadow: 0 1px 3px rgba(0,0,0,0.8);
+        }
+
+        /* Barre de temps / timer de fin */
+        #poll-timer-bar {
+            position: absolute;
+            bottom: 0;
+            left: 0;
+            height: 4px;
+            background: #e74c3c;
+            width: 100%;
+            transition: width 0.1s linear;
+        }
+
+        /* Tchat */
+        #chat { display: flex; flex-direction: column; gap: 10px; overflow-y: auto; flex-grow: 1; }
         .message {
             background-color: #4b44ae; color: white; padding: 10px; border-radius: 12px;
             display: flex; align-items: flex-start; gap: 12px; font-size: 15px;
-            animation: slideIn 0.3s ease-out;
+            animation: slideIn 0.3s ease-out; flex-shrink: 0;
         }
         .avatar { width: 45px; height: 45px; border-radius: 50%; flex-shrink: 0; }
         .content-area { display: flex; flex-direction: column; }
-        /* Style nettoyé : la couleur est injectée dynamiquement par le JS */
         .author { font-weight: bold; font-size: 20px; opacity: 0.9; margin-bottom: 4px; }
         .media { max-width: 200px; border-radius: 8px; margin-top: 8px; display: block; }
         .emoji { height: 40px; vertical-align: middle; }
+        
         @keyframes slideIn { from { transform: translateX(-100%); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(-10px); } to { opacity: 1; transform: translateY(0); } }
     </style>
 </head>
 <body>
 
-<div id="poll-container" style="display:none; background: rgba(0,0,0,0.7); padding: 15px; margin-bottom: 10px; border-radius: 10px; color: white;">
-    <h3 id="poll-question" style="text-align: center; font-size: 24px;"></h3>
+<!-- WIDGET SONDAGE -->
+<div id="poll-container" style="display:none;">
+    <div id="poll-title"></div>
+    <div id="poll-desc"></div>
     <div id="poll-options"></div>
+    <div id="poll-timer-bar"></div>
 </div>
 
-<script>
-    firebase.database().ref('live_poll').on('value', (snapshot) => {
-        const poll = snapshot.val();
-        const container = document.getElementById('poll-container');
-        if (!poll) {
-            container.style.display = 'none';
-        } else {
-            container.style.display = 'block';
-            document.getElementById('poll-question').innerText = poll.question;
-            let html = "";
-            for (let key in poll.options) {
-                html += `<div style="margin:5px 0;">${poll.options[key].text} : <b>${poll.options[key].votes} votes</b></div>`;
-            }
-            document.getElementById('poll-options').innerHTML = html;
-        }
-    });
-</script>
-
+<!-- TCHAT -->
 <div id="chat"></div>
 
 <script>
     const firebaseConfig = { databaseURL: "https://poyochat-default-rtdb.europe-west1.firebasedatabase.app/" };
     firebase.initializeApp(firebaseConfig);
+    
+    let timerInterval = null;
+    let wasActive = false;
+
+    // --- GESTION DU SONDAGE SUR L'OVERLAY ---
+    firebase.database().ref('live_poll').on('value', (snapshot) => {
+        const poll = snapshot.val();
+        const container = document.getElementById('poll-container');
+        const timerBar = document.getElementById('poll-timer-bar');
+        
+        if (!poll) {
+            container.style.display = 'none';
+            if (timerInterval) clearInterval(timerInterval);
+            wasActive = false;
+            return;
+        }
+
+        // Cas où le sondage vient de se terminer (active passe de true à false)
+        if (wasActive && poll.active === false) {
+            triggerResultDisplay(poll);
+            wasActive = false;
+            return;
+        }
+
+        if (!poll.active) {
+            container.style.display = 'none';
+            return;
+        }
+
+        wasActive = true;
+        container.style.display = 'block';
+        document.getElementById('poll-title').innerText = `📊 ${poll.title}`;
+        
+        const descEl = document.getElementById('poll-desc');
+        if (poll.description) {
+            descEl.innerText = poll.description;
+            descEl.style.display = 'block';
+        } else {
+            descEl.style.display = 'none';
+        }
+
+        // Gestion du timer visuel pendant le vote
+        if (poll.end_time && poll.start_time) {
+            timerBar.style.display = 'block';
+            if (timerInterval) clearInterval(timerInterval);
+
+            const totalDuration = poll.end_time - poll.start_time;
+
+            timerInterval = setInterval(() => {
+                const now = Date.now();
+                const remaining = poll.end_time - now;
+
+                if (remaining <= 0) {
+                    timerBar.style.width = '0%';
+                    clearInterval(timerInterval);
+                } else {
+                    const percentage = (remaining / totalDuration) * 100;
+                    timerBar.style.width = `${percentage}%`;
+                }
+            }, 100);
+        } else {
+            timerBar.style.display = 'none';
+            if (timerInterval) clearInterval(timerInterval);
+        }
+
+        renderPollOptions(poll);
+    });
+
+    function renderPollOptions(poll) {
+        let choices = poll.choices || {};
+        let choicesArray = [];
+        if (Array.isArray(choices)) {
+            choicesArray = choices.map((c, i) => ({ id: i, text: c.text, votes: c.votes || 0 }));
+        } else {
+            for (let k in choices) {
+                choicesArray.push({ id: parseInt(k), text: choices[k].text, votes: choices[k].votes || 0 });
+            }
+        }
+
+        let totalVotes = choicesArray.reduce((acc, curr) => acc + curr.votes, 0);
+        let optionsContainer = document.getElementById('poll-options');
+        optionsContainer.innerHTML = ''; // Nettoyage propre pour actualiser
+
+        choicesArray.forEach((choice) => {
+            const votes = choice.votes;
+            const percent = totalVotes > 0 ? Math.round((votes / totalVotes) * 100) : 0;
+            
+            const optionEl = document.createElement('div');
+            optionEl.className = 'poll-option';
+            optionEl.innerHTML = `
+                <div><b>${choice.id + 1}.</b> ${choice.text}</div>
+                <div class="poll-bar-bg">
+                    <div class="poll-bar-fill" style="width: ${percent}%;"></div>
+                    <div class="poll-bar-text">
+                        <span>${percent}%</span>
+                        <span>${votes} vote(s)</span>
+                    </div>
+                </div>
+            `;
+            optionsContainer.appendChild(optionEl);
+        });
+    }
+
+    // Fonction d'affichage des résultats finaux pendant 10 secondes avec barre de temps dégressive
+    function triggerResultDisplay(poll) {
+        const container = document.getElementById('poll-container');
+        const timerBar = document.getElementById('poll-timer-bar');
+        container.style.display = 'block';
+        
+        document.getElementById('poll-title').innerText = `🏁 RÉSULTATS : ${poll.title}`;
+        document.getElementById('poll-desc').innerText = "Le sondage est terminé ! Voici le bilan :";
+        
+        renderPollOptions(poll);
+
+        // Barre de temps de 10 secondes pour les résultats
+        timerBar.style.display = 'block';
+        timerBar.style.background = '#f1c40f'; // Couleur dorée pour les résultats
+        if (timerInterval) clearInterval(timerInterval);
+
+        const displayDuration = 10000; // 10 secondes
+        const startTime = Date.now();
+
+        timerInterval = setInterval(() => {
+            const elapsed = Date.now() - startTime;
+            const remaining = displayDuration - elapsed;
+
+            if (remaining <= 0) {
+                timerBar.style.width = '0%';
+                clearInterval(timerInterval);
+                container.style.display = 'none'; // Disparition après 10s
+            } else {
+                const percentage = (remaining / displayDuration) * 100;
+                timerBar.style.width = `${percentage}%`;
+            }
+        }, 100);
+    }
+
+    // --- GESTION DU TCHAT ---
     const chatRef = firebase.database().ref('chat');
 
     function parseContent(text, msg) {
@@ -73,7 +256,6 @@
         div.id = "msg-" + snapshot.key;
         div.className = 'message';
 
-        // Gestion de la couleur dynamique
         const authorColor = (msg.color && msg.color !== "#000000") ? msg.color : "#FFFFFF";
 
         div.innerHTML = `
@@ -83,11 +265,11 @@
                 <div class="text">${parseContent(msg.content, msg)}</div>
             </div>
         `;
-        document.getElementById('chat').appendChild(div);
-        window.scrollTo(0, document.body.scrollHeight);
+        const chatContainer = document.getElementById('chat');
+        chatContainer.appendChild(div);
+        chatContainer.scrollTop = chatContainer.scrollHeight;
     });
 
-    // --- NOUVEAU : Écouteur pour supprimer le message du DOM si supprimé de Firebase ---
     chatRef.on('child_removed', (snapshot) => {
         const messageElement = document.getElementById("msg-" + snapshot.key);
         if (messageElement) {
