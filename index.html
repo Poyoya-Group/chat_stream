@@ -61,7 +61,12 @@
             transition: width 0.1s linear;
         }
 
-        #chat { display: flex; flex-direction: column; gap: 10px; overflow-y: auto; flex-grow: 1; }
+        #chat {
+            display: flex; flex-direction: column; gap: 10px; overflow-y: auto; flex-grow: 1;
+            scrollbar-width: none;
+            -ms-overflow-style: none;
+        }
+        #chat::-webkit-scrollbar { display: none; }
         .message {
             background-color: #4b44ae; color: white; padding: 10px; border-radius: 12px;
             display: flex; align-items: flex-start; gap: 12px; font-size: 15px;
