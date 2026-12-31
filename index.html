@@ -115,6 +115,10 @@
     const firebaseConfig = { databaseURL: "https://poyochat-default-rtdb.europe-west1.firebasedatabase.app/" };
     firebase.initializeApp(firebaseConfig);
 
+    // Optionnel : clé API KLIPY pour résoudre les liens de page klipy.com/gifs/<slug>
+    const KLIPY_APP_KEY = "";
+    const klipySlugCache = new Map();
+
     let timerInterval = null;
     let wasActive = false;
 
@@ -246,22 +250,30 @@
 
     const chatRef = firebase.database().ref('chat');
 
+    function extractKlipySlugs(text) {
+        if (!text) return [];
+        const slugs = new Set();
+        const matches = text.match(/https?:\/\/(?:www\.)?klipy\.com\/gifs\/([A-Za-z0-9_-]+)/gi) || [];
+        matches.forEach((u) => {
+            const m = u.match(/klipy\.com\/gifs\/([A-Za-z0-9_-]+)/i);
+            if (m && m[1]) slugs.add(m[1]);
+        });
+        return Array.from(slugs);
+    }
+
     function extractGifUrls(text) {
         if (!text) return [];
         const urls = new Set();
 
-        // Liens directs .gif / .webp
         const directMatches = text.match(/https?:\/\/[^\s<>"]+\.(?:gif|webp)(?:\?[^\s<>"]*)?/gi) || [];
         directMatches.forEach((u) => urls.add(u));
 
-        // Liens Tenor (page /view/... ou média direct)
         const tenorViewMatches = text.match(/https?:\/\/(?:www\.)?tenor\.com\/view\/[^\s<>"]+/gi) || [];
         tenorViewMatches.forEach((u) => urls.add(u.endsWith('.gif') ? u : `${u}.gif`));
 
         const tenorMediaMatches = text.match(/https?:\/\/media\.tenor\.com\/[^\s<>"]+/gi) || [];
         tenorMediaMatches.forEach((u) => urls.add(u));
 
-        // Liens Giphy (page /gifs/...-ID ou media.giphy.com/media/ID/giphy.gif)
         const giphyMatches = text.match(/https?:\/\/(?:www\.)?giphy\.com\/gifs\/(?:.*-)?([A-Za-z0-9]+)(?:\/[^\s<>"]*)?/gi) || [];
         giphyMatches.forEach((u) => {
             const idMatch = u.match(/([A-Za-z0-9]+)(?:\/)?$/);
@@ -269,6 +281,33 @@
         });
 
         return Array.from(urls);
+    }
+
+    function findMediaUrlInObject(obj) {
+        if (!obj || typeof obj !== 'object') return null;
+        if (typeof obj.gif?.url === 'string') return obj.gif.url;
+        if (typeof obj.url === 'string' && /\.(?:gif|webp)(?:\?|$)/i.test(obj.url)) return obj.url;
+        for (const val of Object.values(obj)) {
+            const found = findMediaUrlInObject(val);
+            if (found) return found;
+        }
+        return null;
+    }
+
+    async function resolveKlipyGifUrl(slug) {
+        if (klipySlugCache.has(slug)) return klipySlugCache.get(slug);
+        if (!KLIPY_APP_KEY) return null;
+
+        try {
+            const res = await fetch(`https://api.klipy.com/api/v1/${encodeURIComponent(KLIPY_APP_KEY)}/gifs/items?slugs=${encodeURIComponent(slug)}`);
+            if (!res.ok) return null;
+            const data = await res.json();
+            const url = findMediaUrlInObject(data?.data ?? data);
+            if (url) klipySlugCache.set(slug, url);
+            return url;
+        } catch (_) {
+            return null;
+        }
     }
 
     function parseContent(text, msg) {
@@ -281,9 +320,8 @@
         const gifUrls = extractGifUrls(content);
         let html = marked.parse(content);
 
-        // Remplace les liens <a> qui pointent vers un GIF par l'image correspondante
         html = html.replace(/<a\s+href="([^"]+)"[^>]*>.*?<\/a>/gi, (match, href) => {
-            if (/\.(?:gif|webp)(?:\?|$)/i.test(href) || /tenor\.com\/view\//i.test(href) || /media\.tenor\.com\//i.test(href)) {
+            if (/\.(?:gif|webp)(?:\?|$)/i.test(href) || /tenor\.com\/view\//i.test(href) || /media\.tenor\.com\//i.test(href) || /static\d*\.klipy\.com\//i.test(href)) {
                 const imgSrc = /tenor\.com\/view\//i.test(href) && !href.endsWith('.gif') ? `${href}.gif` : href;
                 return `<img src="${imgSrc}" class="media">`;
             }
@@ -301,8 +339,8 @@
         return html;
     }
 
-    chatRef.on('child_added', (snapshot) => {
-        const msg = snapshot.val();
+    chatRef.on('child_added', async (snapshot) => {
+        const msg = snapshot.val() || {};
         const div = document.createElement('div');
         div.id = "msg-" + snapshot.key;
         div.className = 'message';
@@ -324,6 +362,28 @@
         const chatContainer = document.getElementById('chat');
         chatContainer.appendChild(div);
         chatContainer.scrollTop = chatContainer.scrollHeight;
+
+        const klipySlugs = extractKlipySlugs(msg.content || '');
+        if (klipySlugs.length > 0 && KLIPY_APP_KEY) {
+            const textEl = div.querySelector('.text');
+            for (const slug of klipySlugs) {
+                const resolvedUrl = await resolveKlipyGifUrl(slug);
+                if (resolvedUrl && textEl) {
+                    const safeHref = `https://klipy.com/gifs/${slug}`;
+                    const linkEl = textEl.querySelector(`a[href="${safeHref}"]`);
+                    const imgEl = document.createElement('img');
+                    imgEl.src = resolvedUrl;
+                    imgEl.className = 'media';
+                    imgEl.onerror = () => imgEl.remove();
+                    if (linkEl) {
+                        linkEl.replaceWith(imgEl);
+                    } else {
+                        textEl.appendChild(imgEl);
+                    }
+                    chatContainer.scrollTop = chatContainer.scrollHeight;
+                }
+            }
+        }
     });
 
     chatRef.on('child_removed', (snapshot) => {
