@@ -107,6 +107,11 @@
 <div id="chat"></div>
 
 <script>
+    // Rafraîchissement automatique toutes les 5 minutes (300 000 ms)
+    setInterval(() => {
+        window.location.reload();
+    }, 5 * 60 * 1000);
+
     const firebaseConfig = { databaseURL: "https://poyochat-default-rtdb.europe-west1.firebasedatabase.app/" };
     firebase.initializeApp(firebaseConfig);
 
@@ -241,16 +246,58 @@
 
     const chatRef = firebase.database().ref('chat');
 
+    function extractGifUrls(text) {
+        if (!text) return [];
+        const urls = new Set();
+
+        // Liens directs .gif / .webp
+        const directMatches = text.match(/https?:\/\/[^\s<>"]+\.(?:gif|webp)(?:\?[^\s<>"]*)?/gi) || [];
+        directMatches.forEach((u) => urls.add(u));
+
+        // Liens Tenor (page /view/... ou média direct)
+        const tenorViewMatches = text.match(/https?:\/\/(?:www\.)?tenor\.com\/view\/[^\s<>"]+/gi) || [];
+        tenorViewMatches.forEach((u) => urls.add(u.endsWith('.gif') ? u : `${u}.gif`));
+
+        const tenorMediaMatches = text.match(/https?:\/\/media\.tenor\.com\/[^\s<>"]+/gi) || [];
+        tenorMediaMatches.forEach((u) => urls.add(u));
+
+        // Liens Giphy (page /gifs/...-ID ou media.giphy.com/media/ID/giphy.gif)
+        const giphyMatches = text.match(/https?:\/\/(?:www\.)?giphy\.com\/gifs\/(?:.*-)?([A-Za-z0-9]+)(?:\/[^\s<>"]*)?/gi) || [];
+        giphyMatches.forEach((u) => {
+            const idMatch = u.match(/([A-Za-z0-9]+)(?:\/)?$/);
+            if (idMatch) urls.add(`https://media.giphy.com/media/${idMatch[1]}/giphy.gif`);
+        });
+
+        return Array.from(urls);
+    }
+
     function parseContent(text, msg) {
         let content = text || "";
         content = content.replace(/<(a?):([a-zA-Z0-9_]+):([0-9]+)>/g, (match, animated, name, id) => {
             const ext = animated === 'a' ? "gif" : "png";
             return `<img src="https://cdn.discordapp.com/emojis/${id}.${ext}" class="emoji">`;
         });
+
+        const gifUrls = extractGifUrls(content);
         let html = marked.parse(content);
-        html = html.replace(/(https:\/\/tenor\.com\/view\/[\w-]+)/g, '<img src="$1.gif" class="media">');
-        if (msg.image_url) html += `<br><img src="${msg.image_url}" class="media">`;
-        if (msg.sticker_url) html += `<br><img src="${msg.sticker_url}" class="media">`;
+
+        // Remplace les liens <a> qui pointent vers un GIF par l'image correspondante
+        html = html.replace(/<a\s+href="([^"]+)"[^>]*>.*?<\/a>/gi, (match, href) => {
+            if (/\.(?:gif|webp)(?:\?|$)/i.test(href) || /tenor\.com\/view\//i.test(href) || /media\.tenor\.com\//i.test(href)) {
+                const imgSrc = /tenor\.com\/view\//i.test(href) && !href.endsWith('.gif') ? `${href}.gif` : href;
+                return `<img src="${imgSrc}" class="media">`;
+            }
+            return match;
+        });
+
+        gifUrls.forEach((gifUrl) => {
+            if (!html.includes(`src="${gifUrl}"`)) {
+                html += `<img src="${gifUrl}" class="media">`;
+            }
+        });
+
+        if (msg.image_url) html += `<img src="${msg.image_url}" class="media">`;
+        if (msg.sticker_url) html += `<img src="${msg.sticker_url}" class="media">`;
         return html;
     }
 
